@@ -1,0 +1,726 @@
+﻿import React, { useState, useEffect } from 'react';
+import { Calendar, Users, FileText, Printer, Plus, Trash2, RefreshCw, Check, Ban, X, AlertTriangle, Star } from 'lucide-react';
+
+
+const App = () => {
+  // State for configuration
+  const [year, setYear] = useState(new Date().getFullYear());
+  const [month, setMonth] = useState(new Date().getMonth()); // 0-11
+  const [daysInMonth, setDaysInMonth] = useState(30);
+  const [staffPerShift, setStaffPerShift] = useState(2);
+  
+  // State for staff management
+  const [staffName, setStaffName] = useState('');
+  const [staffList, setStaffList] = useState([
+    'Dr. Smith', 'Dr. Johnson', 'Dr. Williams', 'Dr. Brown', 
+    'Dr. Jones', 'Dr. Garcia', 'Dr. Miller'
+  ]);
+  
+  // State for unavailability requests: { "Dr. Smith": [1, 5, 20], ... }
+  const [unavailableDays, setUnavailableDays] = useState({});
+  
+  // State for Public Holidays: [1, 25]
+  const [publicHolidays, setPublicHolidays] = useState([]);
+  
+  // Modal States
+  const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
+  const [isHolidayModalOpen, setIsHolidayModalOpen] = useState(false);
+  const [currentDoctor, setCurrentDoctor] = useState(null);
+
+
+  // State for the generated roster
+  const [roster, setRoster] = useState([]);
+  const [stats, setStats] = useState([]); // Changed to array for easier sorting
+  const [isGenerated, setIsGenerated] = useState(false);
+
+
+  // Update days in month when year/month changes
+  useEffect(() => {
+    const days = new Date(year, month + 1, 0).getDate();
+    setDaysInMonth(days);
+    // Reset holidays when month changes as day numbers might not align
+    setPublicHolidays([]); 
+  }, [year, month]);
+
+
+  // Handler to add staff
+  const addStaff = (e) => {
+    e.preventDefault();
+    if (staffName.trim()) {
+      const name = staffName.trim();
+      if (staffList.includes(name)) {
+        alert("This doctor is already in the list.");
+        return;
+      }
+      setStaffList([...staffList, name]);
+      setStaffName('');
+    }
+  };
+
+
+  // Handler to remove staff
+  const removeStaff = (index) => {
+    const doctorToRemove = staffList[index];
+    const newList = [...staffList];
+    newList.splice(index, 1);
+    setStaffList(newList);
+    
+    // Cleanup unavailability data
+    const newUnavailable = { ...unavailableDays };
+    delete newUnavailable[doctorToRemove];
+    setUnavailableDays(newUnavailable);
+  };
+
+
+  // Open modal for a specific doctor
+  const openRequestModal = (doctorName) => {
+    setCurrentDoctor(doctorName);
+    setIsRequestModalOpen(true);
+  };
+
+
+  // Toggle a specific day as unavailable for the current doctor
+  const toggleUnavailableDay = (day) => {
+    if (!currentDoctor) return;
+    
+    const currentDays = unavailableDays[currentDoctor] || [];
+    let newDays;
+    
+    if (currentDays.includes(day)) {
+      newDays = currentDays.filter(d => d !== day);
+    } else {
+      newDays = [...currentDays, day];
+    }
+    
+    setUnavailableDays({
+      ...unavailableDays,
+      [currentDoctor]: newDays
+    });
+  };
+
+
+  // Toggle a specific day as a Public Holiday
+  const toggleHoliday = (day) => {
+    let newHolidays;
+    if (publicHolidays.includes(day)) {
+      newHolidays = publicHolidays.filter(d => d !== day);
+    } else {
+      newHolidays = [...publicHolidays, day];
+    }
+    setPublicHolidays(newHolidays);
+  };
+
+
+  // Roster Generation Algorithm
+  const generateRoster = () => {
+    if (staffList.length === 0) {
+      alert("Please add at least one doctor to the list.");
+      return;
+    }
+
+
+    if (staffList.length < staffPerShift) {
+      alert(`You need at least ${staffPerShift} doctors to cover a shift.`);
+      return;
+    }
+
+
+    const newRoster = [];
+    
+    // Initialize detailed counters for fairness
+    const doctorStats = {};
+    staffList.forEach(name => {
+      doctorStats[name] = {
+        name: name,
+        total: 0,
+        normal: 0,
+        premium: 0 // Weekends + Holidays
+      };
+    });
+
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateObj = new Date(year, month, day);
+      const dayOfWeek = dateObj.toLocaleDateString('en-US', { weekday: 'short' });
+      const isWeekend = dayOfWeek === 'Sat' || dayOfWeek === 'Sun';
+      const isHoliday = publicHolidays.includes(day);
+      const isPremiumDay = isWeekend || isHoliday;
+      
+      const dayShift = [];
+      
+      // Separate staff into two pools for this specific day:
+      // 1. Available (Preferred)
+      // 2. Unavailable (Restricted - try to avoid)
+      
+      const availableCandidates = [];
+      const restrictedCandidates = [];
+
+
+      staffList.forEach(doctor => {
+        const isRestricted = unavailableDays[doctor]?.includes(day);
+        if (isRestricted) {
+          restrictedCandidates.push(doctor);
+        } else {
+          availableCandidates.push(doctor);
+        }
+      });
+
+
+      // Sorting Logic for Fairness
+      const sortCandidates = (list) => {
+        return list.sort((a, b) => {
+          const statsA = doctorStats[a];
+          const statsB = doctorStats[b];
+
+
+          // Priority 1: Equalize the specific type of day (Premium vs Normal)
+          if (isPremiumDay) {
+            if (statsA.premium !== statsB.premium) return statsA.premium - statsB.premium;
+          } else {
+            if (statsA.normal !== statsB.normal) return statsA.normal - statsB.normal;
+          }
+
+
+          // Priority 2: Equalize Total Shifts
+          if (statsA.total !== statsB.total) return statsA.total - statsB.total;
+
+
+          // Priority 3: Random tie-breaker
+          return 0.5 - Math.random();
+        });
+      };
+
+
+      // Fill spots
+      let pool = sortCandidates([...availableCandidates]);
+      let needed = staffPerShift;
+
+
+      // Helper to assign doctor
+      const assignDoctor = (doctorName) => {
+        dayShift.push(doctorName);
+        doctorStats[doctorName].total++;
+        if (isPremiumDay) {
+          doctorStats[doctorName].premium++;
+        } else {
+          doctorStats[doctorName].normal++;
+        }
+      };
+
+
+      // 1. Pick from Available
+      while (needed > 0 && pool.length > 0) {
+        assignDoctor(pool.shift());
+        needed--;
+      }
+
+
+      // 2. Force pick from Restricted if necessary
+      if (needed > 0) {
+        pool = sortCandidates([...restrictedCandidates]);
+        while (needed > 0 && pool.length > 0) {
+          assignDoctor(pool.shift());
+          needed--;
+        }
+      }
+
+
+      newRoster.push({
+        day,
+        dateString: dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        dayOfWeek,
+        isPremiumDay,
+        isHoliday,
+        staff: dayShift
+      });
+    }
+
+
+    setRoster(newRoster);
+    
+    // Convert stats object to array for display
+    const statsArray = Object.values(doctorStats).sort((a, b) => b.total - a.total);
+    setStats(statsArray);
+    setIsGenerated(true);
+  };
+
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+
+  const monthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans print:bg-white relative">
+      
+      {/* Requests Modal Overlay */}
+      {isRequestModalOpen && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="bg-slate-800 text-white p-4 flex justify-between items-center">
+              <div>
+                <h3 className="font-bold text-lg">Manage Requests</h3>
+                <p className="text-slate-300 text-sm">{currentDoctor}</p>
+              </div>
+              <button 
+                onClick={() => setIsRequestModalOpen(false)}
+                className="text-slate-300 hover:text-white transition-colors"
+              >
+                <X size={24} />
+              </button>
+            </div>
+            
+            <div className="p-6">
+              <p className="text-sm text-slate-600 mb-4 flex items-center gap-2">
+                <Ban size={16} className="text-red-500" />
+                Select dates the doctor is <strong>unavailable</strong>:
+              </p>
+              
+              <div className="grid grid-cols-7 gap-2 mb-4">
+                {['S','M','T','W','T','F','S'].map((d, i) => (
+                  <div key={i} className="text-center text-xs font-bold text-slate-400">{d}</div>
+                ))}
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const dayNum = i + 1;
+                  const isUnavailable = unavailableDays[currentDoctor]?.includes(dayNum);
+                  return (
+                    <button
+                      key={dayNum}
+                      onClick={() => toggleUnavailableDay(dayNum)}
+                      className={`
+                        aspect-square rounded-lg flex items-center justify-center text-sm font-medium transition-all
+                        ${isUnavailable 
+                          ? 'bg-red-100 text-red-700 border-2 border-red-500 font-bold' 
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-2 border-transparent'}
+                      `}
+                    >
+                      {dayNum}
+                    </button>
+                  );
+                })}
+              </div>
+              
+              <div className="flex justify-end pt-4 border-t border-slate-100">
+                <button 
+                  onClick={() => setIsRequestModalOpen(false)}
+                  className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+      {/* Public Holidays Modal Overlay */}
+      {isHolidayModalOpen && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="bg-purple-800 text-white p-4 flex justify-between items-center">
+              <div>
+                <h3 className="font-bold text-lg">Mark Public Holidays</h3>
+                <p className="text-purple-200 text-sm">Select days that are holidays</p>
+              </div>
+              <button 
+                onClick={() => setIsHolidayModalOpen(false)}
+                className="text-purple-200 hover:text-white transition-colors"
+              >
+                <X size={24} />
+              </button>
+            </div>
+            
+            <div className="p-6">
+              <p className="text-sm text-slate-600 mb-4 flex items-center gap-2">
+                <Star size={16} className="text-purple-500" />
+                Select dates to treat as <strong>Holidays</strong> (Premium Shifts):
+              </p>
+              
+              <div className="grid grid-cols-7 gap-2 mb-4">
+                {['S','M','T','W','T','F','S'].map((d, i) => (
+                  <div key={i} className="text-center text-xs font-bold text-slate-400">{d}</div>
+                ))}
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const dayNum = i + 1;
+                  const isHoliday = publicHolidays.includes(dayNum);
+                  return (
+                    <button
+                      key={dayNum}
+                      onClick={() => toggleHoliday(dayNum)}
+                      className={`
+                        aspect-square rounded-lg flex items-center justify-center text-sm font-medium transition-all
+                        ${isHoliday 
+                          ? 'bg-purple-100 text-purple-700 border-2 border-purple-500 font-bold' 
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-2 border-transparent'}
+                      `}
+                    >
+                      {dayNum}
+                    </button>
+                  );
+                })}
+              </div>
+              
+              <div className="flex justify-end pt-4 border-t border-slate-100">
+                <button 
+                  onClick={() => setIsHolidayModalOpen(false)}
+                  className="bg-purple-600 hover:bg-purple-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+      {/* Header - Hidden on Print */}
+      <header className="bg-blue-700 text-white shadow-lg print:hidden">
+        <div className="max-w-6xl mx-auto px-4 py-6">
+          <div className="flex items-center gap-3">
+            <div className="bg-white/20 p-2 rounded-lg">
+              <Calendar size={32} className="text-white" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight">Medical Officer Roster</h1>
+              <p className="text-blue-100 text-sm">Automated Schedule Generator</p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+
+      <main className="max-w-6xl mx-auto px-4 py-8">
+        
+        {/* Printable Title */}
+        <div className="hidden print:block mb-8 text-center border-b-2 border-slate-800 pb-4">
+          <h1 className="text-3xl font-bold uppercase tracking-wide">On-Call Roster</h1>
+          <p className="text-xl text-slate-600 mt-2">{monthNames[month]} {year}</p>
+        </div>
+
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 print:block">
+          
+          {/* Configuration Panel */}
+          <div className="lg:col-span-4 space-y-6 print:hidden">
+            
+            {/* Step 1: Time Settings */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+              <div className="flex items-center gap-2 mb-4 text-blue-700">
+                <Calendar size={20} />
+                <h2 className="font-semibold">1. Month & Duration</h2>
+              </div>
+              
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-1">Month</label>
+                    <select 
+                      value={month} 
+                      onChange={(e) => setMonth(parseInt(e.target.value))}
+                      className="w-full p-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                    >
+                      {monthNames.map((m, idx) => (
+                        <option key={idx} value={idx}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-1">Year</label>
+                    <input 
+                      type="number" 
+                      value={year} 
+                      onChange={(e) => setYear(parseInt(e.target.value))}
+                      className="w-full p-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+
+                <div className="flex justify-between items-center gap-4">
+                    <div className="flex-1">
+                        <label className="block text-sm font-medium text-slate-600 mb-1">Days</label>
+                        <input 
+                            type="number" 
+                            min="1" 
+                            max="31"
+                            value={daysInMonth} 
+                            onChange={(e) => setDaysInMonth(parseInt(e.target.value))}
+                            className="w-full p-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none"
+                        />
+                    </div>
+                    <div className="flex-1">
+                         <label className="block text-sm font-medium text-slate-600 mb-1">Holidays</label>
+                         <button 
+                            onClick={() => setIsHolidayModalOpen(true)}
+                            className="w-full p-2 rounded-lg bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 flex items-center justify-center gap-1 font-medium transition-colors"
+                         >
+                             <Star size={16} />
+                             {publicHolidays.length > 0 ? `${publicHolidays.length} set` : 'Set'}
+                         </button>
+                    </div>
+                </div>
+              </div>
+            </div>
+
+
+            {/* Step 2: Staff Config */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+              <div className="flex items-center gap-2 mb-4 text-blue-700">
+                <Users size={20} />
+                <h2 className="font-semibold">2. Doctors & Coverage</h2>
+              </div>
+
+
+              <div className="mb-6">
+                <label className="block text-sm font-medium text-slate-600 mb-1">Doctors On-Call Per Day</label>
+                <input 
+                  type="number" 
+                  min="1"
+                  value={staffPerShift} 
+                  onChange={(e) => setStaffPerShift(parseInt(e.target.value))}
+                  className="w-full p-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+
+
+              <div>
+                <label className="block text-sm font-medium text-slate-600 mb-2">Doctor List ({staffList.length})</label>
+                
+                <form onSubmit={addStaff} className="flex gap-2 mb-4">
+                  <input 
+                    type="text" 
+                    placeholder="e.g. Dr. House" 
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    className="flex-1 p-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                  />
+                  <button 
+                    type="submit"
+                    className="bg-blue-600 hover:bg-blue-700 text-white p-2 rounded-lg transition-colors"
+                  >
+                    <Plus size={20} />
+                  </button>
+                </form>
+
+
+                <div className="max-h-64 overflow-y-auto space-y-2 border border-slate-100 rounded-lg p-2 bg-slate-50">
+                  {staffList.length === 0 && (
+                    <p className="text-center text-slate-400 text-sm py-4">No doctors added yet.</p>
+                  )}
+                  {staffList.map((staff, idx) => {
+                    const reqCount = unavailableDays[staff]?.length || 0;
+                    return (
+                      <div key={idx} className="flex justify-between items-center bg-white p-2 rounded border border-slate-200 shadow-sm text-sm group">
+                        <span className="font-medium text-slate-700 truncate flex-1">{staff}</span>
+                        
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => openRequestModal(staff)}
+                            title="Manage Requests"
+                            className={`
+                              p-1.5 rounded-md transition-all 
+                              ${reqCount > 0 ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-600'}
+                            `}
+                          >
+                            <Ban size={14} />
+                            {reqCount > 0 && <span className="ml-1 text-xs font-bold">{reqCount}</span>}
+                          </button>
+                          
+                          <button 
+                            onClick={() => removeStaff(idx)}
+                            title="Remove Doctor"
+                            className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-slate-400 mt-2 text-right">Click <Ban size={10} className="inline"/> to block dates</p>
+              </div>
+            </div>
+
+
+            {/* Generate Button */}
+            <button 
+              onClick={generateRoster}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-6 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 group"
+            >
+              <RefreshCw size={20} className="group-hover:rotate-180 transition-transform duration-500" />
+              Generate Roster
+            </button>
+
+
+          </div>
+
+
+          {/* Results Panel */}
+          <div className="lg:col-span-8 print:w-full">
+            {isGenerated ? (
+              <div className="space-y-6">
+                
+                {/* Action Bar - Hidden on print */}
+                <div className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-slate-200 print:hidden">
+                  <div className="flex items-center gap-2">
+                    <div className="bg-emerald-100 text-emerald-700 p-2 rounded-full">
+                      <Check size={20} />
+                    </div>
+                    <div>
+                      <h3 className="font-semibold text-slate-800">Roster Generated</h3>
+                      <p className="text-xs text-slate-500">Fairness algorithm applied</p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handlePrint}
+                    className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-lg flex items-center gap-2 text-sm font-medium transition-colors"
+                  >
+                    <Printer size={18} />
+                    Print / Save PDF
+                  </button>
+                </div>
+
+
+                {/* The Roster Table */}
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden print:shadow-none print:border-2 print:border-black">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 print:bg-slate-100 print:border-black">
+                          <th className="p-4 font-semibold text-slate-700 w-24 print:border print:border-black">Date</th>
+                          <th className="p-4 font-semibold text-slate-700 w-24 print:border print:border-black">Day</th>
+                          {Array.from({ length: staffPerShift }).map((_, i) => (
+                            <th key={i} className="p-4 font-semibold text-slate-700 print:border print:border-black">
+                              Doctor {i + 1}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {roster.map((row, idx) => {
+                          const isWeekend = row.dayOfWeek === 'Sat' || row.dayOfWeek === 'Sun';
+                          const isPremium = isWeekend || row.isHoliday;
+                          
+                          return (
+                            <tr 
+                              key={idx} 
+                              className={`
+                                border-b border-slate-100 last:border-0 
+                                ${isPremium ? 'bg-slate-50/80' : ''}
+                                print:border print:border-black
+                              `}
+                            >
+                              <td className="p-3 text-slate-600 font-medium print:border print:border-black">
+                                <div className="flex items-center gap-1">
+                                    {row.dateString.split(',')[0]}
+                                    {row.isHoliday && <Star size={12} className="text-purple-500 fill-purple-500 print:text-black print:fill-black" />}
+                                </div>
+                              </td>
+                              <td className={`p-3 font-medium print:border print:border-black ${isPremium ? 'text-blue-600 font-bold' : 'text-slate-500'}`}>
+                                {row.dayOfWeek}
+                              </td>
+                              {row.staff.map((doctor, dIdx) => {
+                                // Check if this assignment conflicts with a request (forced assignment)
+                                const isForced = unavailableDays[doctor]?.includes(row.day);
+                                return (
+                                  <td key={dIdx} className="p-3 text-slate-800 font-medium print:border print:border-black">
+                                    <div className="flex items-center gap-1">
+                                      {doctor}
+                                      {isForced && (
+                                        <span title="Assigned despite request" className="print:hidden text-amber-500">
+                                          <AlertTriangle size={12} />
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+
+                {/* Fairness Stats Table */}
+                <div className="bg-blue-50 rounded-xl p-6 border border-blue-100 print:mt-8 print:border-black print:bg-white">
+                  <h3 className="font-semibold text-blue-900 mb-4 flex items-center gap-2">
+                    <FileText size={18} />
+                    Distribution Summary
+                  </h3>
+                  
+                  <div className="overflow-hidden bg-white rounded-lg border border-blue-200 shadow-sm print:border-black">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-blue-100 text-blue-900 print:bg-slate-200 print:text-black">
+                        <tr>
+                          <th className="p-3 font-semibold print:border print:border-black">Doctor</th>
+                          <th className="p-3 font-semibold text-center print:border print:border-black">Normal Days</th>
+                          <th className="p-3 font-semibold text-center print:border print:border-black">Weekends / Holidays</th>
+                          <th className="p-3 font-semibold text-center print:border print:border-black">Total Shifts</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-blue-50 print:divide-black">
+                        {stats.map((stat, idx) => (
+                          <tr key={idx} className="hover:bg-blue-50/50">
+                            <td className="p-3 font-medium text-slate-700 print:border print:border-black">{stat.name}</td>
+                            <td className="p-3 text-center text-slate-600 print:border print:border-black">{stat.normal}</td>
+                            <td className="p-3 text-center font-bold text-purple-600 print:text-black print:border print:border-black">{stat.premium}</td>
+                            <td className="p-3 text-center font-bold text-slate-900 print:border print:border-black">
+                              <span className="bg-blue-100 text-blue-800 py-1 px-2 rounded-full print:bg-transparent print:text-black print:p-0">
+                                {stat.total}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-2 print:hidden">
+                    *The algorithm prioritizes balancing "Weekends / Holidays" columns first, then "Total Shifts".
+                  </p>
+                </div>
+
+
+              </div>
+            ) : (
+              // Empty State
+              <div className="h-full min-h-[400px] flex flex-col items-center justify-center text-center p-8 bg-white rounded-xl border-2 border-dashed border-slate-200">
+                <div className="bg-slate-50 p-4 rounded-full mb-4">
+                  <Calendar size={48} className="text-slate-300" />
+                </div>
+                <h3 className="text-xl font-semibold text-slate-700 mb-2">No Roster Generated Yet</h3>
+                <p className="text-slate-500 max-w-sm mx-auto">
+                  1. Set Month & Holidays <br/>
+                  2. Add Doctors & Block Dates <br/>
+                  3. Click Generate
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+
+
+      {/* Print Footer */}
+      <div className="hidden print:block fixed bottom-0 left-0 w-full text-center text-xs text-slate-400 p-4 border-t">
+        Generated by Medical Roster App • {new Date().toLocaleDateString()}
+      </div>
+
+
+    </div>
+  );
+};
+
+
+export default App;
